@@ -1,0 +1,51 @@
+Relation file storage
+=====================
+
+An engine is initialized with the directory containing its relation catalog.
+For now the catalog consists of one data file per relation; schema storage is
+not implemented. Relation names consist of ASCII letters, digits, underscores,
+and hyphens, and map to files named <name>.rel in that directory.
+
+All integers on disk are little-endian. Every page is exactly 16 KiB (16384
+bytes). Page indexes are zero-based and include the metadata page.
+
+Page 0: metadata
+  Offset  Size  Meaning
+       0     8  Byte offset of the first data page, always 16384
+       8     8  Total page count, including this page
+      16       Remaining bytes reserved, initialized to zero
+
+A new relation has just the metadata page; data pages are added on demand.
+
+Pages 1 and later: data
+  Offset  Size  Meaning
+       0     2  Layout version (u16), currently 1
+       2     2  Lower: offset of the end of the pointer array and start of
+                free space (u16); 32 on an empty page
+       4     2  Upper: offset of the first byte of tuple data and end of
+                free space (u16);
+                16384 on an empty page
+       6    26  Reserved, initialized to zero and preserved
+      32   4*N  Record pointer array in insertion order, where N = (lower-32)/4
+              Free space
+              Record data, growing backward from the end of the page
+
+Data pages using an unsupported version or invalid offsets are rejected when
+accessed. The earlier unversioned page layout is not migrated.
+
+Each pointer is a little-endian u32, with offset in bits 31..17 (15 bits),
+status in bits 16..15 (2 bits), and size in bits 14..0 (15 bits). Status 1
+means live; the other values are reserved. A record ID is the pair of its
+zero-based page index and its zero-based index in the pointer array. Page 0
+is never a record page. Records are appended without moving existing records,
+so IDs remain stable. For example, records 001, 002, 003 occur on disk as
+header, pointers, free space, 003, 002, 001.
+
+The initial fixed tuple consists of an id followed by a value, each a signed
+32-bit integer, serialized as eight bytes. No column names or schema are stored
+in the data file; the engine assumes this fixed schema for every relation.
+Insertion appends to the last data page or allocates another when it is full.
+Reading uses the record ID returned by insertion. There is no update, deletion,
+schema management, transaction, crash recovery, or concurrent writer support.
+Use only one open writer per relation. I/O errors and malformed files are
+reported to the caller; writes are not atomic across crashes or I/O errors.
